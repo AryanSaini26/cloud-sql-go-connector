@@ -1,0 +1,37 @@
+name: Regression tests
+on:
+  push:
+    branches: [test-count-partial-io]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.27.x'
+          cache: false
+      - name: Reproduce on upstream
+        run: |
+          git restore --source=9b5a24c5889ecef719b3bf396a8ef0bda30cd649 -- dialer.go
+          if go test -run '^TestInstrumentedConnCountsPartialIO$' . > /tmp/before.log 2>&1; then echo "Already passes on upstream"; exit 1; fi
+          tail -55 /tmp/before.log
+          grep -F -- '--- FAIL: TestInstrumentedConnCountsPartialIO' /tmp/before.log
+          git restore --source=HEAD -- dialer.go
+      - name: Test the change
+        run: |
+          go test -run '^TestInstrumentedConnCountsPartialIO$' .
+      - name: Verify project
+        run: |
+          git diff --check 9b5a24c5889ecef719b3bf396a8ef0bda30cd649 HEAD -- dialer.go dialer_test.go
+          gofmt -d dialer.go dialer_test.go
+          test -z "$(gofmt -l dialer.go dialer_test.go)"
+          go test -race -run '^TestInstrumentedConn' -count=50 .
+          go test ./...
+          go vet ./...
