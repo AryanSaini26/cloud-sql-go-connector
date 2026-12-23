@@ -1,0 +1,47 @@
+name: Regression verification
+on:
+  push:
+    branches: [verify-fix-dns-inflight-dial]
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        go: ['1.26.x', '1.27.x']
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 4
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '${{ matrix.go }}'
+          cache: false
+      - name: Reproduce failure on upstream
+        run: |
+          cp dialer.go /tmp/patched.go
+          git show 3a205c251ec94d0c58277289ff678fbef803ab88:dialer.go > dialer.go
+          if go test -v -count=1 -race -run '^TestDialerDNSFailoverDuringDial$' . >/tmp/before 2>&1; then tail -30 /tmp/before; exit 1; fi
+          tail -23 /tmp/before
+          grep -Fq -- 'Dial returned a connection to the retired instance' /tmp/before
+          cp /tmp/patched.go dialer.go
+          git diff --exit-code
+      - name: Repeat regression under race detector
+        run: |
+          go test -count=10 -race -run '^TestDialerDNSFailoverDuringDial$' .
+      - name: Module race suite
+        run: |
+          go test -short -v -count=1 -race ./... >/tmp/full 2>&1 || { grep -B4 -A4 -E 'FAIL|panic:|WARNING: DATA RACE|^# ' /tmp/full | cut -c1-200 | head -70; tail -10 /tmp/full; exit 1; }
+          grep '^ok' /tmp/full
+          grep -c -- '--- PASS:' /tmp/full
+          grep -c -- '--- SKIP:' /tmp/full || true
+      - name: Vet and formatting
+        run: |
+          go vet ./...
+          files="dialer.go dialer_test.go"
+          gofmt -d $files | head -55
+          test -z "$(gofmt -l $files)"
